@@ -847,6 +847,7 @@
             <button type="button" id="verStockBtn" class="btn btn-info" style="display:none;" title="Solo administradores"><i class="fas fa-lock" id="verStockIcon"></i> Ver Stock</button>
             <button type="button" id="ingresoBtn" class="btn btn-success" style="display:none;" title="Registrar mercadería que ingresa al depósito (solo administrador)"><i class="fas fa-dolly"></i> Ingreso de material</button>
             <button type="button" id="verHistorialBtn" class="btn btn-secondary" style="display:none;"><i class="fas fa-history"></i> Historial</button>
+            <button type="button" id="verStockMariaGrandeBtn" class="btn btn-secondary" style="display:none;" title="Stock del depósito de María Grande (solo lectura, solo administradores)"><i class="fas fa-warehouse"></i> Stock María Grande</button>
             <button type="button" id="retiroBtn" class="btn btn-primary" disabled><i class="fas fa-arrow-down"></i> Retirar</button>
             <button type="button" id="devolucionBtn" class="btn btn-warning" disabled><i class="fas fa-arrow-up"></i> Devolver</button>
             <button type="button" id="resetBtn" class="btn btn-secondary"><i class="fas fa-times"></i> Limpiar</button>
@@ -905,6 +906,43 @@
         <div class="modal-footer">
             <button type="button" class="btn btn-success" onclick="exportarTablaExcel('stockTable', 'Reporte_de_Stock')"><i class="fas fa-file-excel"></i> Exportar</button>
             <button type="button" class="btn btn-secondary" onclick="imprimirTabla('stockTable')"><i class="fas fa-print"></i> Imprimir</button>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Stock María Grande (solo administradores) -->
+<div class="modal-overlay" id="stockMGModal">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h2>Stock María Grande</h2>
+            <div class="header-actions">
+                <button type="button" id="refreshStockMGBtn" class="lock-btn" title="Volver a leer el Excel de María Grande"><i class="fas fa-rotate-right"></i> Actualizar</button>
+                <button type="button" id="closeStockMGBtn" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+            </div>
+        </div>
+        <div class="modal-search">
+            <input type="text" id="stockMGSearchInput" placeholder="Buscar material...">
+            <span id="stockMGUpdatedAt" style="align-self:center; font-size:0.72rem; color:var(--text-muted); white-space:nowrap;"></span>
+        </div>
+        <div class="modal-body table-responsive" id="printAreaStockMG">
+            <table class="table-stock" id="stockMGTable">
+                <thead>
+                    <tr>
+                        <th>Material</th>
+                        <th>Especificación</th>
+                        <th>Unidad</th>
+                        <th>Stock</th>
+                    </tr>
+                </thead>
+                <tbody id="stockMGTableBody"></tbody>
+            </table>
+        </div>
+        <div class="modal-footer">
+            <span style="margin-right:auto; font-size:0.72rem; color:var(--text-muted);">
+                <i class="fas fa-lock"></i> Solo lectura · depósito de María Grande
+            </span>
+            <button type="button" class="btn btn-success" onclick="exportarTablaExcel('stockMGTable', 'Stock_Maria_Grande')"><i class="fas fa-file-excel"></i> Exportar</button>
+            <button type="button" class="btn btn-secondary" onclick="imprimirTabla('stockMGTable')"><i class="fas fa-print"></i> Imprimir</button>
         </div>
     </div>
 </div>
@@ -1988,8 +2026,12 @@ const MATERIALES_RAW = [
             document.getElementById('ingresoBtn').style.display = 'none';
             verStockBtn.style.display = 'none';
             verHistorialBtn.style.display = 'none';
+            document.getElementById('verStockMariaGrandeBtn').style.display = 'none';
             stockModal.style.display = 'none';
             historyModal.style.display = 'none';
+            document.getElementById('stockMGModal').style.display = 'none';
+            document.getElementById('stockMGTableBody').innerHTML = '';
+            stockMGDataGlobal = [];
             bloquearStock();
             historyDataGlobal = [];
             historyTableBody.innerHTML = '';
@@ -2012,9 +2054,16 @@ const MATERIALES_RAW = [
             document.getElementById('ingresoBtn').style.display = esAdministrador ? 'inline-flex' : 'none';
             verStockBtn.style.display = esAdministrador ? 'inline-flex' : 'none';
             verHistorialBtn.style.display = esAdministrador ? 'inline-flex' : 'none';
+            document.getElementById('verStockMariaGrandeBtn').style.display = esAdministrador ? 'inline-flex' : 'none';
             if (!esAdministrador) {
                 historyModal.style.display = 'none'; bloquearStock();
                 historyDataGlobal = []; historyTableBody.innerHTML = '';
+                // Si se cerró sesión o cambió a un usuario no administrador,
+                // el stock de María Grande se cierra y se borra de la pantalla.
+                const mg = document.getElementById('stockMGModal');
+                if (mg) mg.style.display = 'none';
+                const mgBody = document.getElementById('stockMGTableBody');
+                if (mgBody) mgBody.innerHTML = '';
             }
             aplicarBloqueoUI();
         }
@@ -2482,11 +2531,15 @@ const MATERIALES_RAW = [
 
         // El Excel se actualiza en GitHub y tarda 1-2 min en propagarse a la CDN,
         // por eso se pide sin caché y con doble vía (raw + API de GitHub).
-        async function descargarExcelBinario() {
+        async function descargarExcelBinario(repo, path) {
+            // Sin argumentos usa el repo de este sitio (General). Con argumentos
+            // permite leer el Excel de otro depósito en modo lectura.
+            const repoUsar = repo || ghRepo;
+            const pathUsar = path || ghPath;
             const bust = `t=${Date.now()}-${Math.random().toString(16).slice(2)}`;
             const fuentes = [
-                { url: `https://raw.githubusercontent.com/${ghUser}/${ghRepo}/main/${ghPath}?${bust}`, api: false },
-                { url: `https://api.github.com/repos/${ghUser}/${ghRepo}/contents/${ghPath}?ref=main&${bust}`, api: true }
+                { url: `https://raw.githubusercontent.com/${ghUser}/${repoUsar}/main/${pathUsar}?${bust}`, api: false },
+                { url: `https://api.github.com/repos/${ghUser}/${repoUsar}/contents/${pathUsar}?ref=main&${bust}`, api: true }
             ];
             let ultimoError = null;
             for (const fuente of fuentes) {
@@ -2514,8 +2567,8 @@ const MATERIALES_RAW = [
             throw new Error('No se pudo leer el archivo del repositorio' + (ultimoError ? ' (' + ultimoError.message + ')' : '') + '.');
         }
 
-        async function downloadAndParseExcel() {
-            const arrayBuffer = await descargarExcelBinario();
+        async function downloadAndParseExcel(repo, path) {
+            const arrayBuffer = await descargarExcelBinario(repo, path);
             const workbook = XLSX.read(arrayBuffer, { type: 'array' });
             return { workbook };
         }
@@ -3380,6 +3433,71 @@ const MATERIALES_RAW = [
             return datos;
         }
 
+        // ==========================================================
+        // STOCK DE MARÍA GRANDE (solo lectura, solo administradores)
+        // ==========================================================
+        // Lee el Excel del repositorio de María Grande por HTTPS público.
+        // Este sitio NUNCA escribe ahí: los movimientos propios siguen
+        // yendo al repo del General.
+        const REPO_MARIA_GRANDE = "MaterialesNoMatriculados";
+        const PATH_MARIA_GRANDE = "listado_materiales_ENERSA.xlsx";
+
+        let stockMGDataGlobal = [];
+
+        async function cargarStockMariaGrande() {
+            const { workbook } = await downloadAndParseExcel(REPO_MARIA_GRANDE, PATH_MARIA_GRANDE);
+            if (!workbook.SheetNames.includes('Materiales')) {
+                throw new Error('El Excel de María Grande no tiene la hoja "Materiales".');
+            }
+            const worksheet = workbook.Sheets['Materiales'];
+            const json = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+            const datos = [];
+            // Fila 1: título · Fila 2: encabezados · datos desde la 3.
+            for (let i = 2; i < json.length; i++) {
+                const row = json[i];
+                if (row && String(row[0] || '').trim()) {
+                    datos.push({
+                        nombre: String(row[0]).trim(),
+                        especificacion: String(row[1] || '').trim(),
+                        unidad: String(row[2] || '').trim(),
+                        cantidad: row[3] !== undefined && row[3] !== '' ? parseFloat(row[3]) : 0
+                    });
+                }
+            }
+            return datos;
+        }
+
+        function renderStockMGTable(data) {
+            const body = document.getElementById('stockMGTableBody');
+            if (!data.length) {
+                body.innerHTML = '<tr><td colspan="4" style="text-align:center;">No hay materiales.</td></tr>';
+                return;
+            }
+            body.innerHTML = data.map(item => {
+                const qtyClass = item.cantidad <= 0 ? 'stock-cero' : (item.cantidad < 5 ? 'stock-bajo' : '');
+                return `<tr><td>${item.nombre}</td><td>${item.especificacion}</td><td>${item.unidad}</td><td class="${qtyClass}">${item.cantidad}</td></tr>`;
+            }).join('');
+        }
+
+        async function mostrarStockMariaGrande() {
+            if (!sesion || !esAdmin(sesion.legajo)) {
+                showToast('Solo los administradores pueden ver el stock de María Grande.', true);
+                return;
+            }
+            const modal = document.getElementById('stockMGModal');
+            const body = document.getElementById('stockMGTableBody');
+            modal.style.display = 'flex';
+            document.getElementById('stockMGSearchInput').value = '';
+            body.innerHTML = '<tr><td colspan="4" style="text-align:center;"><i class="fas fa-circle-notch fa-spin"></i> Leyendo el stock de María Grande...</td></tr>';
+            try {
+                stockMGDataGlobal = await cargarStockMariaGrande();
+                renderStockMGTable(stockMGDataGlobal);
+                marcaDeActualizacion(document.getElementById('stockMGUpdatedAt'));
+            } catch (error) {
+                body.innerHTML = `<tr><td colspan="4" style="text-align:center; color:var(--danger-color);">No se pudo leer el stock de María Grande: ${error.message}</td></tr>`;
+            }
+        }
+
         async function mostrarStock() {
             if (!sesion || !esAdmin(sesion.legajo)) { showToast('Solo los administradores pueden ver el stock.', true); return; }
             stockDesbloqueado = true;
@@ -3495,6 +3613,7 @@ const MATERIALES_RAW = [
         }
 
         window.imprimirTabla = function(tablaId) {
+            if (tablaId === 'stockMGTable' && (!sesion || !esAdmin(sesion.legajo))) { showToast('Solo los administradores pueden imprimir el stock de María Grande.', true); return; }
             if (tablaId === 'stockTable' && !stockDesbloqueado) { pedirContrasenaStock(); return; }
             const tabla = document.getElementById(tablaId);
             if (!tabla || tabla.rows.length <= 1) { alert("No hay datos para imprimir."); return; }
@@ -3522,6 +3641,7 @@ const MATERIALES_RAW = [
         };
 
         window.exportarTablaExcel = function(tablaId, nombreArchivo) {
+            if (tablaId === 'stockMGTable' && (!sesion || !esAdmin(sesion.legajo))) { showToast('Solo los administradores pueden exportar el stock de María Grande.', true); return; }
             if (tablaId === 'stockTable' && !stockDesbloqueado) { pedirContrasenaStock(); return; }
             const tabla = document.getElementById(tablaId);
             if (!tabla || tabla.rows.length <= 1) { alert("No hay datos para exportar."); return; }
@@ -3585,6 +3705,21 @@ const MATERIALES_RAW = [
             if (!query) { renderStockTable(stockDataGlobal); return; }
             const filtered = stockDataGlobal.filter(item => String(item.nombre).toLowerCase().includes(query) || String(item.especificacion).toLowerCase().includes(query));
             renderStockTable(filtered);
+        });
+
+        // ---- Stock María Grande (solo administradores) ----
+        document.getElementById('verStockMariaGrandeBtn').addEventListener('click', mostrarStockMariaGrande);
+        document.getElementById('refreshStockMGBtn').addEventListener('click', mostrarStockMariaGrande);
+        document.getElementById('closeStockMGBtn').addEventListener('click', () => {
+            document.getElementById('stockMGModal').style.display = 'none';
+        });
+        document.getElementById('stockMGSearchInput').addEventListener('input', (e) => {
+            const query = e.target.value.toLowerCase().trim();
+            if (!query) { renderStockMGTable(stockMGDataGlobal); return; }
+            const filtered = stockMGDataGlobal.filter(item =>
+                String(item.nombre).toLowerCase().includes(query) ||
+                String(item.especificacion).toLowerCase().includes(query));
+            renderStockMGTable(filtered);
         });
 
         filterUserSelect.addEventListener('change', (e) => {
