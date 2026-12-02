@@ -30,7 +30,7 @@
 
 const GH_OWNER = 'LEAVERA77';
 const GH_REPO = 'MaterialesNoMatriculadosGeneral';  // backend propio (producción NO se toca)
-const GH_TOKEN = 'PEGAR_AQUI_EL_TOKEN';           // fine-grained PAT con permiso "Contents: Read and write"
+const GH_TOKEN = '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';           // fine-grained PAT con permiso "Contents: Read and write"
 const SPREADSHEET_ID = '';                        // VACÍO = sin respaldo en Sheets. NO poner el de producción.
 
 // ------------------------------------------------------------------
