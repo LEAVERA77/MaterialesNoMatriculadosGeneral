@@ -52,7 +52,7 @@ ARCHIVO = "listado_materiales_ENERSA.xlsx"
 
 ENCABEZADO_HISTORIAL = [
     "Fecha", "Usuario", "Operacion", "Material", "Cantidad", "Uso",
-    "Legajo", "Dispositivo", "Huella",
+    "Legajo", "Dispositivo", "Huella", "Especificacion",
 ]
 ENCABEZADO_EMPLEADOS = [
     "LEGAJO", "APELLIDO Y NOMBRE", "PIN", "ACTIVO", "PIN ACTUALIZADO", "NOTAS",
@@ -162,47 +162,56 @@ def validar_legajo(wb, datos):
 
 
 def validar_stock(ws, datos):
+    """Controla el stock ANTES de tocar nada.
+
+    Valida por nombre + medida: hay piezas distintas con el mismo nombre y
+    mirar sólo el nombre rechazaba pedidos válidos (o dejaba pasar
+    imposibles) porque comparaba contra la primera fila que aparecía.
+    """
     if datos.get("operacion") != "retiro":
         return
+
+    # Se acumula por fila resuelta, no por nombre.
     solicitado = {}
     for item in datos.get("items", []):
-        nombre = str(item.get("material", "")).strip().lower()
-        solicitado[nombre] = solicitado.get(nombre, 0.0) + float(item.get("cantidad", 0))
+        nombre = item.get("material", "")
+        cantidad = float(item.get("cantidad", 0))
+        fila = resolver_material(ws, nombre, especificacion_de_item(item))
+        if fila is None:
+            fatal(f'El material "{nombre}" no está en la hoja Materiales. No se modificó nada.')
+        solicitado[fila] = solicitado.get(fila, 0.0) + cantidad
 
-    for nombre, cantidad in solicitado.items():
-        encontrado = False
-        for row in ws.iter_rows(min_row=3):
-            nombre_excel = str(row[0].value).strip().lower() if row[0].value else ""
-            if nombre_excel == nombre:
-                actual = float(row[3].value) if row[3].value not in (None, "") else 0.0
-                if cantidad > actual:
-                    fatal(
-                        f"Stock insuficiente para {nombre}: "
-                        f"solicitado {cantidad}, disponible {actual}"
-                    )
-                encontrado = True
-                break
-        if not encontrado:
-            fatal(f"Material no encontrado en el Excel: {nombre}")
+    for fila, cantidad in solicitado.items():
+        actual = float(ws.cell(fila, 4).value) if ws.cell(fila, 4).value not in (None, "") else 0.0
+        if cantidad > actual:
+            nombre = ws.cell(fila, 1).value
+            medida = ws.cell(fila, 2).value or "(sin medida)"
+            fatal(
+                f"Stock insuficiente para {nombre} · {medida}: "
+                f"solicitado {cantidad}, disponible {actual}"
+            )
 
 
 def aplicar_movimientos(ws, datos):
     operacion = datos.get("operacion")
     for item in datos.get("items", []):
-        nombre = str(item.get("material", "")).strip().lower()
+        nombre = item.get("material", "")
         cantidad = float(item.get("cantidad", 0))
-        encontrado = False
-        for row in ws.iter_rows(min_row=3):
-            nombre_excel = str(row[0].value).strip().lower() if row[0].value else ""
-            if nombre_excel == nombre:
-                actual = float(row[3].value) if row[3].value not in (None, "") else 0.0
-                row[3].value = actual - cantidad if operacion == "retiro" else actual + cantidad
-                encontrado = True
-                break
-        if encontrado:
-            log(f"  {operacion}: {item.get('material')} x {cantidad}")
-        else:
-            log(f"  Aviso: no se encontró en el stock: {item.get('material')}")
+        especificacion = especificacion_de_item(item)
+
+        # Nombre + medida: hay piezas distintas que comparten nombre.
+        fila = resolver_material(ws, nombre, especificacion)
+        if fila is None:
+            fatal(f'El material "{nombre}" no está en la hoja Materiales. No se modificó nada.')
+
+        actual = float(ws.cell(fila, 4).value) if ws.cell(fila, 4).value not in (None, "") else 0.0
+        nuevo = actual - cantidad if operacion == "retiro" else actual + cantidad
+        if nuevo < 0:
+            fatal(f'Stock insuficiente de "{nombre}": hay {actual} y se piden {cantidad}. '
+                  f'No se modificó nada.')
+        ws.cell(fila, 4).value = nuevo
+        medida_txt = f" · {especificacion}" if especificacion else ""
+        log(f"  {operacion}: {nombre}{medida_txt} x {cantidad}  ({actual} -> {nuevo})")
 
 
 
@@ -288,6 +297,81 @@ def validar_items_ingreso(datos):
 
 def hoja_materiales(wb):
     return wb["Materiales"] if "Materiales" in wb.sheetnames else wb.worksheets[0]
+
+
+def _norm(texto):
+    """Normaliza para comparar: sin acentos, sin dobles espacios, minúsculas."""
+    import unicodedata
+    t = str(texto or "").strip().lower()
+    t = unicodedata.normalize("NFKD", t)
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    return " ".join(t.split())
+
+
+def especificacion_de_item(item):
+    """La medida que manda la app ("19mm - Encastre de 1/2\"")."""
+    return str(item.get("especificacion") or item.get("espec") or "").strip()
+
+
+def filas_del_material(ws, nombre):
+    """Todas las filas de Materiales cuyo nombre coincide."""
+    buscado = _norm(nombre)
+    filas = []
+    for r in range(3, ws.max_row + 1):
+        if _norm(ws.cell(r, 1).value) == buscado:
+            filas.append(r)
+    return filas
+
+
+def indice_materiales_con_espec(ws):
+    """{(nombre, medida) normalizados: fila} de la hoja Materiales.
+
+    Hay nombres repetidos que son piezas DISTINTAS (7 bocallaves de 19mm,
+    22mm, 24mm...). Indexar sólo por nombre hacía que se descontara siempre
+    la primera fila. Es el bug que este parche corrige.
+    """
+    indice = {}
+    for r in range(3, ws.max_row + 1):
+        nombre = _norm(ws.cell(r, 1).value)
+        if not nombre:
+            continue
+        medida = _norm(ws.cell(r, 2).value)
+        indice[(nombre, medida)] = r
+    return indice
+
+
+def resolver_material(ws, nombre, especificacion):
+    """Devuelve la fila de Materiales que corresponde al ítem.
+
+    - Con medida: busca nombre + medida.
+    - Nombre único en la hoja: devuelve esa.
+    - Nombre repetido y sin medida: error (el servidor no puede adivinar).
+    """
+    filas = filas_del_material(ws, nombre)
+    if not filas:
+        return None
+    if len(filas) == 1:
+        return filas[0]
+
+    buscada = _norm(especificacion)
+    if buscada:
+        for r in filas:
+            if _norm(ws.cell(r, 2).value) == buscada:
+                return r
+        # tolerante a comillas tipográficas: 1/2" vs 1/2”
+        nucleo = "".join(ch for ch in buscada if ch.isalnum())[:6]
+        cand = [r for r in filas
+                if "".join(ch for ch in _norm(ws.cell(r, 2).value) if ch.isalnum())[:6] == nucleo]
+        if len(cand) == 1:
+            return cand[0]
+        medidas = [str(ws.cell(r, 2).value or "(sin medida)") for r in filas]
+        fatal(f'El material "{nombre}" no tiene ninguna medida "{especificacion}". '
+              f'Las que hay son: ' + " | ".join(medidas) + ". No se modificó nada.")
+
+    medidas = [str(ws.cell(r, 2).value or "(sin medida)") for r in filas]
+    fatal(f'El material "{nombre}" tiene {len(filas)} medidas distintas y el '
+          f'movimiento no trae ninguna: ' + " | ".join(medidas) +
+          ". No se modificó nada.")
 
 
 def indice_materiales(ws):
@@ -379,6 +463,7 @@ def registrar_historial(wb, datos):
         ws.append([
             fecha, usuario, operacion, item.get("material", ""),
             item.get("cantidad", 0), uso, legajo, dispositivo, huella,
+            especificacion_de_item(item),
         ])
 
 

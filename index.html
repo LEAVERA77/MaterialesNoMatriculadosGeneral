@@ -212,6 +212,27 @@
         }
         .toast.show { opacity: 1; transform: translateY(0); }
         .toast.error { background: var(--danger-color); }
+        /* Error sin temporizador: se queda hasta que el usuario lea y toque. */
+        .toast.toast-error-fijo {
+            box-shadow: 0 10px 25px rgba(239, 68, 68, 0.45);
+            border: 2px solid #fff;
+            font-size: 0.95rem;
+            line-height: 1.35;
+            max-width: min(560px, calc(100vw - 2rem));
+            cursor: pointer;
+            animation: toastEntra 0.25s ease;
+        }
+        .toast.toast-error-fijo::after {
+            content: " (tocá para cerrar)";
+            display: block;
+            font-size: 0.72rem;
+            opacity: 0.75;
+            margin-top: 0.3rem;
+        }
+        @keyframes toastEntra {
+            from { transform: translateY(14px); opacity: 0; }
+            to   { transform: translateY(0);    opacity: 1; }
+        }
         
         .required:after { content: " *"; color: var(--danger-color); }
         
@@ -1460,12 +1481,28 @@ const MATERIALES_RAW = [
             deviceModal.style.display = 'flex';
         }
 
+        // Errores: quedan visibles hasta que el usuario haga algo.
+        // Antes desaparecían a los 4 segundos y parecía que el botón "no hizo nada".
         function showToast(msg, isError = false) {
             toastEl.textContent = msg;
             toastEl.className = `toast show ${isError ? 'error' : ''}`;
             clearTimeout(window.toastTimeout);
-            window.toastTimeout = setTimeout(() => toastEl.classList.remove('show'), 4000);
+            if (isError) {
+                toastEl.classList.add('toast-error-fijo');
+                toastEl.onclick = () => { toastEl.classList.remove('show', 'toast-error-fijo'); toastEl.onclick = null; };
+            } else {
+                toastEl.classList.remove('toast-error-fijo');
+                toastEl.onclick = null;
+                window.toastTimeout = setTimeout(() => toastEl.classList.remove('show'), 4000);
+            }
         }
+
+        document.addEventListener('pointerdown', () => {
+            if (toastEl.classList.contains('toast-error-fijo')) {
+                toastEl.classList.remove('show', 'toast-error-fijo');
+                toastEl.onclick = null;
+            }
+        }, true);
 
         function buscarMateriales(query) {
             if (!query || String(query).trim().length < 2) return [];
@@ -1511,6 +1548,7 @@ const MATERIALES_RAW = [
                     <input type="text" class="material-input" placeholder="Buscar material..." autocomplete="off">
                     <div class="suggestions-box" id="sug-${rowId}"></div>
                     <input type="hidden" class="material-hidden" value="">
+                    <input type="hidden" class="espec-hidden" value="">
                 </div>
                 <div class="qty-col"><input type="number" class="qty-input" placeholder="Cant." min="0.01" step="0.01" value=""></div>
                 <div class="unit-col"><input type="text" class="unit-input" placeholder="Unidad" readonly></div>
@@ -1521,24 +1559,27 @@ const MATERIALES_RAW = [
 
             const materialInput = rowDiv.querySelector('.material-input');
             const hiddenInput = rowDiv.querySelector('.material-hidden');
+            const especHidden = rowDiv.querySelector('.espec-hidden');
             const suggestionsBox = rowDiv.querySelector('.suggestions-box');
             const unitInput = rowDiv.querySelector('.unit-input');
 
             materialInput.addEventListener('input', function(e) {
                 const query = e.target.value;
                 unitInput.value = '';
+                especHidden.value = '';
                 if (query.trim().length < 2) { suggestionsBox.style.display = 'none'; hiddenInput.value = ''; return; }
                 
                 const resultados = buscarMateriales(query);
                 if (resultados.length === 0) { suggestionsBox.style.display = 'none'; return; }
                 
-                suggestionsBox.innerHTML = resultados.map(m => `<div data-nombre="${m.nombre.replace(/"/g, '&quot;')}" data-unidad="${m.unidad}">${m.display}</div>`).join('');
+                suggestionsBox.innerHTML = resultados.map(m => `<div data-nombre="${m.nombre.replace(/"/g, '&quot;')}" data-espec="${String(m.especificacion || '').replace(/"/g, '&quot;')}" data-unidad="${m.unidad}">${m.display}</div>`).join('');
                 suggestionsBox.style.display = 'block';
 
                 suggestionsBox.querySelectorAll('div').forEach(div => {
                     div.addEventListener('click', function() {
                         materialInput.value = this.dataset.nombre;
                         hiddenInput.value = this.dataset.nombre;
+                        especHidden.value = this.dataset.espec || '';
                         unitInput.value = this.dataset.unidad;
                         suggestionsBox.style.display = 'none';
                     });
@@ -2383,6 +2424,7 @@ const MATERIALES_RAW = [
 
             const rows = itemsContainer.querySelectorAll('.item-row');
             const items = [];
+            let primerError = '';
             let valid = true;
 
             rows.forEach(row => {
@@ -2404,16 +2446,29 @@ const MATERIALES_RAW = [
                     }
                 }
 
-                if (!materialName) { materialInput.classList.add('error-shake'); setTimeout(() => materialInput.classList.remove('error-shake'), 400); valid = false; }
-                if (!qtyInput.value || parseFloat(qtyInput.value) <= 0) { qtyInput.classList.add('error-shake'); setTimeout(() => qtyInput.classList.remove('error-shake'), 400); valid = false; }
-                if (!unitInput.value) { unitInput.classList.add('error-shake'); setTimeout(() => unitInput.classList.remove('error-shake'), 400); valid = false; }
+                // Nombre repetido con medidas distintas y sin elegir una:
+                // el servidor no puede adivinar cuál descontar.
+                const especificacion = (row.querySelector('.espec-hidden') || {}).value || '';
+                if (materialName && !especificacion) {
+                    const delMismoNombre = MATERIALES.filter(mm => normalizarTexto(mm.nombre) === normalizarTexto(materialName));
+                    if (delMismoNombre.length > 1) {
+                        materialInput.classList.add('error-shake');
+                        setTimeout(() => materialInput.classList.remove('error-shake'), 400);
+                        valid = false;
+                        if (!primerError) primerError = `${materialName}: hay ${delMismoNombre.length} medidas distintas. Escribí la medida (por ejemplo ${delMismoNombre[0].especificacion || 'la que corresponda'}) o elegila de la lista de sugerencias.`;
+                    }
+                }
+
+                if (!materialName) { materialInput.classList.add('error-shake'); setTimeout(() => materialInput.classList.remove('error-shake'), 400); valid = false; if (!primerError) primerError = 'Elegí el material de la lista de sugerencias.'; }
+                if (!qtyInput.value || parseFloat(qtyInput.value) <= 0) { qtyInput.classList.add('error-shake'); setTimeout(() => qtyInput.classList.remove('error-shake'), 400); valid = false; if (!primerError) primerError = 'Indicá una cantidad mayor a cero.'; }
+                if (!unitInput.value) { unitInput.classList.add('error-shake'); setTimeout(() => unitInput.classList.remove('error-shake'), 400); valid = false; if (!primerError) primerError = 'Falta la unidad del material.'; }
 
                 if (materialName && qtyInput.value && parseFloat(qtyInput.value) > 0) {
-                    items.push({ material: materialName, cantidad: parseFloat(qtyInput.value), unidad: unitInput.value });
+                    items.push({ material: materialName, especificacion: especificacion, cantidad: parseFloat(qtyInput.value), unidad: unitInput.value });
                 }
             });
 
-            if (!valid) { showToast('Complete todos los materiales.', true); return null; }
+            if (!valid) { showToast(primerError || 'Complete todos los materiales.', true); return null; }
             if (items.length === 0) { showToast('Agregue al menos un material válido.', true); return null; }
 
             return {
@@ -3088,6 +3143,18 @@ const MATERIALES_RAW = [
             }
         }
 
+        // Traduce los motivos técnicos del backend a algo que entienda
+        // el que está en el mostrador.
+        function motivoLegible(motivo) {
+            const m = String(motivo || '').toLowerCase();
+            if (m.includes('token')) return 'El servidor no pudo firmar la operación (token de GitHub inválido o vencido). Avisá al administrador de materiales: no hace falta reintentar, el movimiento no se registró.';
+            if (m.includes('payload')) return 'El servidor recibió datos incompletos. Revisá el material y la cantidad, y volvé a intentar.';
+            if (m.includes('legajo')) return 'El legajo no figura en la hoja Empleados o está inactivo. Consultá con el administrador.';
+            if (m.includes('github_403') || m.includes('permiso')) return 'El servidor no tiene permiso para escribir en el repositorio. Avisá al administrador.';
+            if (m.includes('red') || m.includes('timeout')) return 'No se pudo llegar a GitHub. Revisá la conexión y volvé a intentar.';
+            return 'El servidor rechazó la operación: ' + motivo + '. No se registró nada.';
+        }
+
         async function procesarOperacion(operacion) {
             const datos = validateAndCollect();
             if (!datos) return;
@@ -3124,7 +3191,7 @@ const MATERIALES_RAW = [
                 // El Apps Script siempre responde 200: hay que leer el cuerpo.
                 const respuesta = await leerRespuestaBackend(res);
                 if (respuesta.ok === false) {
-                    throw new Error('El servidor no registró la operación: ' + (respuesta.motivo || 'error desconocido'));
+                    throw new Error(motivoLegible(respuesta.motivo));
                 }
 
                 showToast(`✅ ${operacion.toUpperCase()} procesado. Verificando el registro en el Excel...`);
@@ -3177,9 +3244,10 @@ const MATERIALES_RAW = [
             return false;
         }
 
-        window.devolucionRapida = async function(usuario, material, cantidad, uso, legajo) {
+        window.devolucionRapida = async function(usuario, material, cantidad, uso, legajo, especificacion) {
             if (!sesion) { abrirLogin('Identifícate con tu legajo para registrar la devolución.'); return; }
-            if(!confirm(`¿Está seguro que desea devolver ${cantidad} unidad/es de "${material}" al stock?`)) return;
+            const medidaTxt = especificacion ? ` · ${especificacion}` : '';
+            if(!confirm(`¿Está seguro que desea devolver ${cantidad} unidad/es de "${material}"${medidaTxt} al stock?`)) return;
             
             const hoy = new Date().toISOString().split('T')[0];
             const hora = new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
@@ -3192,6 +3260,7 @@ const MATERIALES_RAW = [
                 uso: `Devolución rápida de: ${uso}`,
                 items: [{
                     material: material,
+                    especificacion: String(especificacion || ''),
                     cantidad: parseFloat(cantidad),
                     unidad: ''
                 }],
@@ -3207,8 +3276,17 @@ const MATERIALES_RAW = [
                     headers: { 'Content-Type': 'text/plain' },
                     body: JSON.stringify(payloadHTML)
                 });
-                if(!res.ok) throw new Error("Error al conectar con Google.");
-                showToast("✅ Devolución registrada.");
+                if (!res.ok) throw new Error("Error al conectar con Google.");
+
+                // El Apps Script SIEMPRE responde HTTP 200, aunque el dispatch a
+                // GitHub falle. Antes esta función decía "Devolución registrada"
+                // sin leer el cuerpo: si el token estaba vencido, el usuario veía
+                // un éxito falso y el movimiento se perdía.
+                const respuesta = await leerRespuestaBackend(res);
+                if (respuesta.ok === false) throw new Error(motivoLegible(respuesta.motivo));
+
+                showToast("✅ Devolución registrada. Verificando el registro...");
+                confirmarRegistro(payloadHTML, 'devolucion');
             } catch(e) {
                 showToast(e.message, true);
             }
@@ -3361,7 +3439,8 @@ const MATERIALES_RAW = [
                             uso: row[5] || '',
                             legajo: row[6] || '',
                             dispositivo: row[7] || '',
-                            huella: row[8] || ''
+                            huella: row[8] || '',
+                            especificacion: row[9] || ''
                         });
                     }
                 }
@@ -3392,7 +3471,7 @@ const MATERIALES_RAW = [
                 
                 let botonAccion = '';
                 if (item.operacion === 'RETIRO') {
-                    botonAccion = `<button class="btn-icon" style="background:transparent; color:var(--text-muted);" title="Devolver" onclick="devolucionRapida('${String(item.usuario).replace(/'/g, "\\'")}', '${String(item.material).replace(/'/g, "\\'")}', ${item.cantidad}, '${String(item.uso).replace(/'/g, "\\'")}', '${String(item.legajo).replace(/'/g, "\\'")}')"><i class="fas fa-undo"></i></button>`;
+                    botonAccion = `<button class="btn-icon" style="background:transparent; color:var(--text-muted);" title="Devolver" onclick="devolucionRapida('${String(item.usuario).replace(/'/g, "\\'")}', '${String(item.material).replace(/'/g, "\\'")}', ${item.cantidad}, '${String(item.uso).replace(/'/g, "\\'")}', '${String(item.legajo).replace(/'/g, "\\'")}', '${String(item.especificacion || '').replace(/'/g, "\\'")}')"><i class="fas fa-undo"></i></button>`;
                 }
 
                 const dispositivo = item.dispositivo || item.huella
